@@ -1,0 +1,19 @@
+[remap]
+
+importer="mp3"
+type="AudioStreamMP3"
+uid="uid://birpo37ru2ph4"
+path="res://.godot/imported/Muthu Hey.mp3-c539d81cce0050d361c438eec5af862e.mp3str"
+
+[deps]
+
+source_file="res://Audio/Muthu Hey.mp3"
+dest_files=["res://.godot/imported/Muthu Hey.mp3-c539d81cce0050d361c438eec5af862e.mp3str"]
+
+[params]
+
+loop=false
+loop_offset=0
+bpm=0
+beat_count=0
+bar_beats=4

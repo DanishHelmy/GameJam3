@@ -1,0 +1,582 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>Kampung Dash</title>
+<style>
+  html, body { margin:0; height:100%; overflow:hidden; background:#1a1208; font-family: "Trebuchet MS", Verdana, sans-serif; color:#fff; touch-action:none; user-select:none; }
+  canvas { display:block; }
+  #hud { position:fixed; inset:0; pointer-events:none; }
+  #stats { position:absolute; top:12px; left:16px; font-size:20px; text-shadow:0 2px 4px #000a; line-height:1.4; }
+  #stats b { color:#ffd54a; }
+  #meters { position:absolute; top:12px; right:16px; width:200px; text-shadow:0 2px 4px #000a; font-size:14px; }
+  .bar { height:12px; background:#0006; border:2px solid #fff8; border-radius:8px; overflow:hidden; margin:3px 0 8px; }
+  .fill { height:100%; width:0; }
+  #powerFill { background:linear-gradient(90deg,#4dd0e1,#80ffea); }
+  #magnetFill { background:linear-gradient(90deg,#e53935,#ffcdd2); }
+  #shieldTag { color:#80ffea; font-weight:bold; opacity:0; transition:opacity .2s; }
+  .overlay { position:fixed; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; background:radial-gradient(#3a2a10cc,#0b0702ee); text-align:center; padding:20px; }
+  .overlay h1 { font-size:clamp(36px,8vw,72px); margin:0; color:#ffd54a; text-shadow:0 4px 0 #7a4a10; }
+  .overlay p { max-width:520px; line-height:1.5; opacity:.9; }
+  button { font:inherit; font-size:22px; padding:12px 36px; border:0; border-radius:30px; background:#ffb300; color:#3a2200; cursor:pointer; box-shadow:0 5px 0 #8a5a00; margin-top:12px; }
+  button:active { transform:translateY(3px); box-shadow:0 2px 0 #8a5a00; }
+  .hidden { display:none !important; }
+</style>
+</head>
+<body>
+<div id="hud">
+  <div id="stats">Score <b id="score">0</b><br>Distance <b id="dist">0</b> m<br>Best <b id="best">0</b></div>
+  <div id="meters">
+    Power <span id="shieldTag">SHIELD ON</span>
+    <div class="bar"><div class="fill" id="powerFill"></div></div>
+    Magnet
+    <div class="bar"><div class="fill" id="magnetFill"></div></div>
+  </div>
+</div>
+
+<div id="start" class="overlay">
+  <h1>Kampung Dash</h1>
+  <p>Run through the village! Collect golden <b>durians</b> and <b>mangosteens</b>, dodge logs, goats and laundry poles.</p>
+  <p>← → / A D: change lane &nbsp;|&nbsp; ↑ / W / Space: jump &nbsp;|&nbsp; ↓ / S: slide<br>
+     Shift / double-tap: shield (when the Power bar is full)<br>Touch: swipe to move</p>
+  <button id="playBtn">Play</button>
+</div>
+
+<div id="over" class="overlay hidden">
+  <h1>Game Over</h1>
+  <p id="overText"></p>
+  <button id="retryBtn">Run Again</button>
+</div>
+
+<script type="importmap">
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js" } }
+</script>
+<script type="module">
+import * as THREE from 'three';
+
+/* ------------------------------------------------------------------ *
+ *  Constants
+ * ------------------------------------------------------------------ */
+const LANES = [-3, 0, 3];
+const SEG_LEN = 40, SEG_COUNT = 6;
+const SPAWN_Z = -110;
+const LANE_SPEED = 15;
+const JUMP_V = 11, GRAVITY = 32;
+const SLIDE_TIME = 0.8;
+const BASE_SPEED = 14, MAX_SPEED = 34;
+const POWER_MAX = 10;
+
+/* ------------------------------------------------------------------ *
+ *  Renderer / scene / camera / lights
+ * ------------------------------------------------------------------ */
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.prepend(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0xffc98a);
+scene.fog = new THREE.Fog(0xffc98a, 40, 125);
+
+const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.1, 250);
+camera.position.set(0, 4.2, 8);
+
+scene.add(new THREE.AmbientLight(0xfff0d0, 0.7));
+scene.add(new THREE.HemisphereLight(0xffe0b0, 0x4f8a3a, 0.25));
+const sun = new THREE.DirectionalLight(0xfff0d0, 1.2);
+sun.position.set(-12, 22, 10);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -20, right: 20, top: 30, bottom: -40, near: 1, far: 80 });
+sun.shadow.bias = -0.0005;
+scene.add(sun, sun.target);
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+/* ------------------------------------------------------------------ *
+ *  Shared materials & helpers
+ * ------------------------------------------------------------------ */
+const M = (color, extra = {}) => new THREE.MeshStandardMaterial({ color, roughness: 0.85, ...extra });
+const mat = {
+  dirt: M(0x9c6b3f), grass: M(0x4f8a3a), wood: M(0x7a4f2a), darkWood: M(0x4a2f18),
+  plank: M(0xb07a45), roof: M(0x8a3b24), thatch: M(0xc9a64e), trunk: M(0x7b5a3a),
+  palm: M(0x2f8f3a, { side: THREE.DoubleSide }), banana: M(0x6cc04a, { side: THREE.DoubleSide }),
+  skin: M(0xc68a5b), shirt: M(0xf2f2e6), songkok: M(0x151515),
+  sarong: M(0xb71c1c), sarongStripe: M(0xffd54a),
+  goat: M(0xe8e0d0), goatDark: M(0x6a5a48), bamboo: M(0xc8b560), cloth1: M(0x3f9be0, { side: THREE.DoubleSide }),
+  cloth2: M(0xe05a8a, { side: THREE.DoubleSide }), coop: M(0xa9743c), lampGlow: M(0xffa040, { emissive: 0xff7a10, emissiveIntensity: 1.5 }),
+  durian: M(0xb8c23a, { flatShading: true, emissive: 0x6a5a00, emissiveIntensity: 0.5 }),
+  mango: M(0x4a1a6b, { roughness: 0.5 }), calyx: M(0x3fae45),
+  red: M(0xd32f2f, { metalness: 0.5, roughness: 0.4 }), silver: M(0xcfd8dc, { metalness: 0.9, roughness: 0.25 }),
+};
+const shade = (m) => { m.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } }); return m; };
+const mesh = (geo, material, x = 0, y = 0, z = 0) => { const m = new THREE.Mesh(geo, material); m.position.set(x, y, z); return m; };
+const rnd = (a, b) => a + Math.random() * (b - a);
+const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
+
+/* ------------------------------------------------------------------ *
+ *  Player ("Kampung Lad")
+ * ------------------------------------------------------------------ */
+const player = new THREE.Group();     // root: x/y position
+const body = new THREE.Group();       // scaled for slide
+player.add(body);
+const torso = mesh(new THREE.BoxGeometry(0.7, 0.75, 0.4), mat.shirt, 0, 1.25, 0);
+const head = mesh(new THREE.BoxGeometry(0.45, 0.45, 0.45), mat.skin, 0, 1.85, 0);
+const songkok = mesh(new THREE.CylinderGeometry(0.24, 0.26, 0.28, 16), mat.songkok, 0, 2.15, 0);
+const sarong = mesh(new THREE.CylinderGeometry(0.42, 0.5, 0.75, 16), mat.sarong, 0, 0.7, 0);
+const stripe = mesh(new THREE.CylinderGeometry(0.46, 0.46, 0.08, 16), mat.sarongStripe, 0, 0.62, 0);
+const armGeo = new THREE.CylinderGeometry(0.09, 0.09, 0.7, 8); armGeo.translate(0, -0.3, 0);
+const legGeo = new THREE.CylinderGeometry(0.11, 0.1, 0.45, 8); legGeo.translate(0, -0.2, 0);
+const armL = mesh(armGeo, mat.skin, -0.45, 1.55, 0), armR = mesh(armGeo, mat.skin, 0.45, 1.55, 0);
+const legL = mesh(legGeo, mat.skin, -0.18, 0.4, 0), legR = mesh(legGeo, mat.skin, 0.18, 0.4, 0);
+body.add(torso, head, songkok, sarong, stripe, armL, armR, legL, legR);
+shade(player);
+scene.add(player);
+
+// Shield: translucent sphere + orbiting sparkle particles
+const shield = new THREE.Group();
+shield.add(mesh(new THREE.SphereGeometry(1.5, 24, 16),
+  new THREE.MeshBasicMaterial({ color: 0x80ffea, transparent: true, opacity: 0.22, depthWrite: false })));
+const sparkGeo = new THREE.BufferGeometry();
+const SPARKS = 40, sparkSeed = [];
+for (let i = 0; i < SPARKS; i++) sparkSeed.push({ a: rnd(0, 6.28), b: rnd(-1, 1), s: rnd(0.8, 2) });
+sparkGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(SPARKS * 3), 3));
+const sparks = new THREE.Points(sparkGeo, new THREE.PointsMaterial({ color: 0xffffff, size: 0.12, transparent: true, opacity: 0.9 }));
+sparks.frustumCulled = false;
+shield.add(sparks);
+shield.position.y = 1.2;
+shield.visible = false;
+player.add(shield);
+
+/* ------------------------------------------------------------------ *
+ *  Environment (recycled segments)
+ * ------------------------------------------------------------------ */
+function makeHouse() {
+  const g = new THREE.Group();
+  const w = rnd(5, 6.5), d = rnd(5, 6.5);
+  for (const sx of [-1, 1]) for (const sz of [-1, 1])
+    g.add(mesh(new THREE.CylinderGeometry(0.17, 0.2, 2, 8), mat.darkWood, sx * (w / 2 - 0.3), 1, sz * (d / 2 - 0.3)));
+  g.add(mesh(new THREE.BoxGeometry(w + 0.6, 0.25, d + 0.6), mat.wood, 0, 2.1, 0));
+  g.add(mesh(new THREE.BoxGeometry(w, 2.4, d), mat.plank, 0, 3.4, 0));
+  g.add(mesh(new THREE.BoxGeometry(1, 1.7, 0.1), mat.darkWood, 0, 3.15, d / 2 + 0.03));
+  g.add(mesh(new THREE.BoxGeometry(0.9, 0.8, 0.1), mat.darkWood, w / 4 + 0.6, 3.6, d / 2 + 0.03));
+  const roof = mesh(new THREE.ConeGeometry(Math.max(w, d) * 0.82, 2.2, 4), mat.roof, 0, 5.7, 0);
+  roof.rotation.y = Math.PI / 4; roof.scale.set(w / Math.max(w, d), 1, d / Math.max(w, d));
+  g.add(roof);
+  // stairs
+  for (let i = 0; i < 4; i++) g.add(mesh(new THREE.BoxGeometry(1.1, 0.12, 0.4), mat.wood, 0, 0.3 + i * 0.5, d / 2 + 1.4 - i * 0.35));
+  return shade(g);
+}
+function makePalm() {
+  const g = new THREE.Group();
+  const h = rnd(6, 9); let x = 0, y = 0;
+  const n = 6, lean = rnd(-0.25, 0.25);
+  for (let i = 0; i < n; i++) {
+    const seg = mesh(new THREE.CylinderGeometry(0.2 - i * 0.015, 0.24 - i * 0.015, h / n + 0.1, 8), mat.trunk, x, y + h / n / 2, 0);
+    seg.rotation.z = -lean * 0.5;
+    g.add(seg); y += h / n; x += lean;
+  }
+  const crown = new THREE.Group(); crown.position.set(x, y, 0);
+  for (let i = 0; i < 7; i++) {
+    const frond = mesh(new THREE.ConeGeometry(0.35, 3.4, 4), mat.palm, 0, 0, 0);
+    frond.scale.set(1, 1, 0.25);
+    frond.geometry.translate(0, 1.7, 0);
+    frond.rotation.set(0, 0, 0);
+    const pivot = new THREE.Group(); pivot.rotation.y = i * (Math.PI * 2 / 7);
+    frond.rotation.z = 1.15 + rnd(-0.1, 0.2);
+    pivot.add(frond); crown.add(pivot);
+  }
+  crown.add(mesh(new THREE.SphereGeometry(0.3, 8, 8), mat.durian, 0.2, -0.2, 0.2));
+  g.add(crown);
+  return shade(g);
+}
+function makeBanana() {
+  const g = new THREE.Group();
+  g.add(mesh(new THREE.CylinderGeometry(0.12, 0.18, 2.2, 8), mat.banana, 0, 1.1, 0));
+  for (let i = 0; i < 6; i++) {
+    const leaf = mesh(new THREE.PlaneGeometry(0.9, 2.8), mat.banana);
+    leaf.geometry.translate(0, 1.4, 0);
+    const pivot = new THREE.Group(); pivot.position.y = 2.2; pivot.rotation.y = i * 1.05;
+    leaf.rotation.x = -1.0 - rnd(0, 0.3);
+    pivot.add(leaf); g.add(pivot);
+  }
+  return shade(g);
+}
+function makeFence(len) {
+  const g = new THREE.Group();
+  for (let z = 0; z <= len; z += 2) g.add(mesh(new THREE.BoxGeometry(0.15, 1.1, 0.15), mat.wood, 0, 0.55, z - len / 2));
+  g.add(mesh(new THREE.BoxGeometry(0.08, 0.1, len), mat.wood, 0, 0.9, 0));
+  g.add(mesh(new THREE.BoxGeometry(0.08, 0.1, len), mat.wood, 0, 0.5, 0));
+  return shade(g);
+}
+function makeLamp(side) {
+  const g = new THREE.Group();
+  g.add(mesh(new THREE.CylinderGeometry(0.05, 0.07, 2.2, 6), mat.bamboo, 0, 1.1, 0));
+  g.add(mesh(new THREE.SphereGeometry(0.14, 8, 8), mat.lampGlow, 0, 2.3, 0));
+  const light = new THREE.PointLight(0xff9a3c, 1.4, 14, 1.6);
+  light.position.set(0, 2.3, 0);
+  light.userData.base = 1.4; light.userData.ph = Math.random() * 10;
+  g.add(light);
+  return g;
+}
+
+const segments = [];
+const flickerLights = [];
+function buildSegment(i) {
+  const seg = new THREE.Group();
+  const ground = mesh(new THREE.PlaneGeometry(90, SEG_LEN), mat.grass); ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true;
+  const road = mesh(new THREE.PlaneGeometry(10, SEG_LEN), mat.dirt, 0, 0.02, 0); road.rotation.x = -Math.PI / 2; road.receiveShadow = true;
+  seg.add(ground, road);
+  for (const lx of [-1.5, 1.5]) {
+    const t = mesh(new THREE.PlaneGeometry(0.08, SEG_LEN), M(0x7a5230), lx, 0.03, 0); t.rotation.x = -Math.PI / 2; seg.add(t);
+  }
+  for (const side of [-1, 1]) {
+    const f = makeFence(SEG_LEN); f.position.x = side * 5.6; seg.add(f);
+    for (let k = 0; k < 2; k++) {
+      const house = makeHouse(); house.position.set(side * rnd(11, 16), 0, -SEG_LEN / 2 + k * 20 + rnd(2, 12));
+      house.rotation.y = side > 0 ? -Math.PI / 2 : Math.PI / 2; seg.add(house);
+    }
+    for (let k = 0; k < 4; k++) {
+      const p = Math.random() < 0.6 ? makePalm() : makeBanana();
+      p.position.set(side * rnd(7, 10), 0, rnd(-SEG_LEN / 2, SEG_LEN / 2));
+      p.rotation.y = rnd(0, 6.28); seg.add(p);
+    }
+    for (let k = 0; k < 3; k++) {
+      const p = makePalm(); p.position.set(side * rnd(18, 28), 0, rnd(-SEG_LEN / 2, SEG_LEN / 2)); seg.add(p);
+    }
+  }
+  const lamp = makeLamp(); lamp.position.set(pick([-1, 1]) * 5.0, 0, rnd(-15, 15));
+  flickerLights.push(lamp.children[2]);
+  seg.add(lamp);
+  seg.position.z = -i * SEG_LEN + SEG_LEN;
+  scene.add(seg);
+  segments.push(seg);
+}
+for (let i = 0; i < SEG_COUNT; i++) buildSegment(i);
+
+/* ------------------------------------------------------------------ *
+ *  Obstacles
+ * ------------------------------------------------------------------ */
+function makeLowBarrier() {
+  const g = new THREE.Group();
+  const logGeo = new THREE.CylinderGeometry(0.33, 0.33, 2.4, 12); logGeo.rotateZ(Math.PI / 2);
+  g.add(mesh(logGeo, mat.trunk, 0, 0.33, 0), mesh(logGeo, mat.wood, 0, 0.33, 0.7), mesh(logGeo, mat.trunk, 0, 0.9, 0.35));
+  return shade(g);
+}
+function makeHighLaundry() {
+  const g = new THREE.Group();
+  for (const sx of [-1.25, 1.25]) g.add(mesh(new THREE.CylinderGeometry(0.07, 0.09, 2.6, 8), mat.bamboo, sx, 1.3, 0));
+  const pole = mesh(new THREE.CylinderGeometry(0.06, 0.06, 2.6, 8), mat.bamboo, 0, 2.4, 0); pole.rotation.z = Math.PI / 2; g.add(pole);
+  for (let i = 0; i < 3; i++) g.add(mesh(new THREE.PlaneGeometry(0.6, 0.9), i % 2 ? mat.cloth1 : mat.cloth2, -0.8 + i * 0.8, 1.9, 0));
+  return shade(g);
+}
+function makeHighCart() {   // kereta lembu frame
+  const g = new THREE.Group();
+  for (const sx of [-1.1, 1.1]) for (const sz of [-0.6, 0.6]) g.add(mesh(new THREE.BoxGeometry(0.12, 2.1, 0.12), mat.darkWood, sx, 1.05, sz));
+  g.add(mesh(new THREE.BoxGeometry(2.6, 0.2, 1.7), mat.thatch, 0, 2.2, 0));
+  g.add(mesh(new THREE.BoxGeometry(2.4, 0.15, 1.5), mat.plank, 0, 0.35, 0));
+  for (const sx of [-1.3, 1.3]) { const w = mesh(new THREE.CylinderGeometry(0.5, 0.5, 0.1, 14), mat.darkWood, sx, 0.5, 0); w.rotation.z = Math.PI / 2; g.add(w); }
+  return shade(g);
+}
+function makeGoat() {
+  const g = new THREE.Group();
+  g.add(mesh(new THREE.BoxGeometry(0.9, 0.75, 1.5), mat.goat, 0, 1.0, 0));
+  g.add(mesh(new THREE.BoxGeometry(0.5, 0.5, 0.55), mat.goat, 0, 1.55, -0.85));
+  g.add(mesh(new THREE.BoxGeometry(0.2, 0.3, 0.1), mat.goatDark, 0, 1.2, -1.2));
+  for (const sx of [-0.15, 0.15]) { const h = mesh(new THREE.ConeGeometry(0.06, 0.4, 6), mat.goatDark, sx, 1.95, -0.85); h.rotation.x = -0.4; g.add(h); }
+  for (const sx of [-0.3, 0.3]) for (const sz of [-0.55, 0.55]) g.add(mesh(new THREE.BoxGeometry(0.14, 0.75, 0.14), mat.goatDark, sx, 0.38, sz));
+  g.add(mesh(new THREE.BoxGeometry(0.1, 0.1, 0.3), mat.goat, 0, 1.3, 0.85));
+  return shade(g);
+}
+function makeCoops() {
+  const g = new THREE.Group();
+  for (const [y, sx] of [[0.0, -0.6], [0.0, 0.6], [1.0, 0]]) {
+    g.add(mesh(new THREE.BoxGeometry(1.15, 1.0, 1.2), mat.coop, sx, 0.5 + y, 0));
+    for (let i = -2; i <= 2; i++) g.add(mesh(new THREE.BoxGeometry(0.06, 0.9, 0.06), mat.darkWood, sx + i * 0.22, 0.5 + y, 0.62));
+  }
+  const r = mesh(new THREE.BoxGeometry(2.6, 0.12, 1.5), mat.thatch, 0, 2.05, 0); g.add(r);
+  return shade(g);
+}
+// type: low (jump), high (slide), full (switch lane)
+const OBSTACLES = {
+  low:  [makeLowBarrier],
+  high: [makeHighLaundry, makeHighCart],
+  full: [makeGoat, makeCoops],
+};
+
+/* ------------------------------------------------------------------ *
+ *  Collectibles
+ * ------------------------------------------------------------------ */
+const durianGeo = (() => {
+  const g = new THREE.IcosahedronGeometry(0.42, 1).toNonIndexed();
+  const p = g.attributes.position, seen = new Map();
+  for (let i = 0; i < p.count; i++) {
+    const v = new THREE.Vector3().fromBufferAttribute(p, i), key = v.toArray().map(n => n.toFixed(3)).join();
+    if (!seen.has(key)) seen.set(key, Math.random() < 0.5 ? 1.35 : 0.95);
+    v.multiplyScalar(seen.get(key)); p.setXYZ(i, v.x, v.y, v.z);
+  }
+  g.computeVertexNormals(); return g;
+})();
+function makeDurian() { const m = mesh(durianGeo, mat.durian); m.castShadow = true; return m; }
+function makeMangosteen() {
+  const g = new THREE.Group();
+  g.add(mesh(new THREE.SphereGeometry(0.36, 16, 12), mat.mango));
+  for (let i = 0; i < 4; i++) {
+    const petal = mesh(new THREE.BoxGeometry(0.28, 0.03, 0.09), mat.calyx, 0, 0.36, 0);
+    petal.geometry = petal.geometry.clone(); petal.geometry.translate(0.14, 0, 0);
+    petal.rotation.y = i * Math.PI / 2; petal.rotation.z = 0.15; g.add(petal);
+  }
+  return shade(g);
+}
+function makeMagnet() {
+  const g = new THREE.Group();
+  g.add(mesh(new THREE.TorusGeometry(0.35, 0.11, 8, 20, Math.PI), mat.red, 0, 0.1, 0));
+  for (const sx of [-0.35, 0.35]) {
+    g.add(mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.3, 10), mat.silver, sx, -0.05, 0));
+  }
+  g.scale.setScalar(1.3);
+  return shade(g);
+}
+
+/* ------------------------------------------------------------------ *
+ *  Game state
+ * ------------------------------------------------------------------ */
+const state = {
+  running: false, speed: BASE_SPEED, dist: 0, score: 0,
+  lane: 1, px: 0, py: 0, vy: 0, sliding: 0, grounded: true,
+  power: 0, shieldOn: false, shieldT: 0, invuln: 0, magnetT: 0,
+  nextRow: 30, items: [], time: 0, shake: 0, best: +(localStorage.getItem('kampungBest') || 0),
+};
+const $ = (id) => document.getElementById(id);
+$('best').textContent = state.best;
+
+function reset() {
+  for (const it of state.items) scene.remove(it.obj);
+  Object.assign(state, {
+    running: true, speed: BASE_SPEED, dist: 0, score: 0, lane: 1, px: 0, py: 0, vy: 0, sliding: 0, grounded: true,
+    power: 0, shieldOn: false, shieldT: 0, invuln: 0, magnetT: 0, nextRow: 30, items: [], time: 0, shake: 0,
+  });
+  shield.visible = false;
+  player.position.set(0, 0, 0); body.scale.set(1, 1, 1); body.rotation.x = 0;
+}
+
+function addItem(kind, obj, x, y, z, extra = {}) {
+  obj.position.set(x, y, z); scene.add(obj);
+  state.items.push({ kind, obj, hd: 0.5, ...extra });
+}
+
+function spawnRow() {
+  const z = SPAWN_Z;
+  const free = Math.floor(Math.random() * 3);   // always keep one lane open
+  const lanes = [0, 1, 2].filter(l => l !== free);
+  const blockCount = Math.random() < 0.55 ? 2 : 1;
+  const blocked = lanes.sort(() => Math.random() - 0.5).slice(0, blockCount);
+  const mixed = Math.random() < 0.5;
+  blocked.forEach((l, i) => {
+    const type = (blockCount === 2 && !mixed) ? 'full' : pick(['low', 'low', 'high', 'full']);
+    const obj = pick(OBSTACLES[type])();
+    addItem('obstacle', obj, LANES[l], 0, z, { type, hd: type === 'full' ? 0.8 : 0.5 });
+  });
+  // Collectible trail in a random lane, midway to next row
+  const gap = rnd(24, 32);
+  state.nextRow += gap;
+  const cl = Math.random() < 0.6 ? free : Math.floor(Math.random() * 3);
+  const count = 6, arc = Math.random() < 0.35;
+  const durian = Math.random() < 0.5;
+  const cz = z - gap / 2;
+  for (let i = 0; i < count; i++) {
+    const obj = durian ? makeDurian() : makeMangosteen();
+    const y = 0.9 + (arc ? Math.sin(i / (count - 1) * Math.PI) * 1.4 : 0);
+    addItem('collect', obj, LANES[cl], y, cz - i * 2.4, { value: durian ? 10 : 5, power: durian ? 2 : 1, y0: y });
+  }
+  if (Math.random() < 0.12) addItem('magnet', makeMagnet(), LANES[Math.floor(Math.random() * 3)], 1.0, cz + 6, { y0: 1.0 });
+}
+
+/* ------------------------------------------------------------------ *
+ *  Input
+ * ------------------------------------------------------------------ */
+function moveLane(d) { if (!state.running) return; state.lane = Math.max(0, Math.min(2, state.lane + d)); }
+function jump() { if (state.running && state.grounded) { state.vy = JUMP_V; state.grounded = false; state.sliding = 0; } }
+function slide() {
+  if (!state.running) return;
+  if (!state.grounded) state.vy = -18;          // fast-fall
+  else state.sliding = SLIDE_TIME;
+}
+function activateShield() {
+  if (!state.running || state.shieldOn || state.power < POWER_MAX) return;
+  state.shieldOn = true; state.shieldT = 10; state.power = 0; shield.visible = true;
+}
+addEventListener('keydown', (e) => {
+  if (e.repeat) return;
+  switch (e.code) {
+    case 'ArrowLeft': case 'KeyA': moveLane(-1); break;
+    case 'ArrowRight': case 'KeyD': moveLane(1); break;
+    case 'ArrowUp': case 'KeyW': case 'Space': jump(); e.preventDefault(); break;
+    case 'ArrowDown': case 'KeyS': slide(); break;
+    case 'ShiftLeft': case 'ShiftRight': activateShield(); break;
+  }
+});
+let tx = 0, ty = 0, lastTap = 0;
+addEventListener('touchstart', (e) => { tx = e.touches[0].clientX; ty = e.touches[0].clientY; }, { passive: true });
+addEventListener('touchend', (e) => {
+  const t = e.changedTouches[0], dx = t.clientX - tx, dy = t.clientY - ty;
+  if (Math.abs(dx) < 25 && Math.abs(dy) < 25) {
+    const now = performance.now();
+    if (now - lastTap < 300) activateShield();
+    lastTap = now; return;
+  }
+  if (Math.abs(dx) > Math.abs(dy)) moveLane(dx > 0 ? 1 : -1); else if (dy < 0) jump(); else slide();
+}, { passive: true });
+
+$('playBtn').onclick = () => { $('start').classList.add('hidden'); reset(); };
+$('retryBtn').onclick = () => { $('over').classList.add('hidden'); reset(); };
+
+/* ------------------------------------------------------------------ *
+ *  Game over / collisions
+ * ------------------------------------------------------------------ */
+function gameOver() {
+  state.running = false;
+  const score = Math.floor(state.score);
+  if (score > state.best) { state.best = score; try { localStorage.setItem('kampungBest', score); } catch (e) {} }
+  $('best').textContent = state.best;
+  $('overText').innerHTML = `Score <b>${score}</b> &nbsp;|&nbsp; Distance <b>${Math.floor(state.dist)} m</b><br>Best <b>${state.best}</b>`;
+  $('over').classList.remove('hidden');
+}
+function hit() {
+  if (state.invuln > 0) return;
+  if (state.shieldOn) { state.shieldOn = false; shield.visible = false; state.invuln = 1.2; state.shake = 0.5; return; }
+  state.shake = 1; gameOver();
+}
+function collides(o) {
+  const standingTop = state.sliding > 0 ? 0.95 : 2.4;
+  const feet = state.py;
+  switch (o.type) {
+    case 'low':  return feet < 1.05;
+    case 'high': return state.sliding <= 0 && feet + standingTop > 1.55 && feet < 2.2;
+    case 'full': return feet < 2.0;
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ *  Main loop
+ * ------------------------------------------------------------------ */
+const clock = new THREE.Clock();
+const tmpV = new THREE.Vector3();
+
+function update(dt) {
+  const s = state; s.time += dt;
+  if (s.running) {
+    s.speed = Math.min(MAX_SPEED, BASE_SPEED + s.dist * 0.012);
+    const dz = s.speed * dt;
+    s.dist += dz; s.score += dz * 0.5;
+
+    // lane lerp (speed ~15)
+    const tgt = LANES[s.lane], dx = tgt - s.px;
+    s.px += Math.sign(dx) * Math.min(Math.abs(dx), LANE_SPEED * dt);
+
+    // jump arc
+    if (!s.grounded) {
+      s.vy -= GRAVITY * dt; s.py += s.vy * dt;
+      if (s.py <= 0) { s.py = 0; s.vy = 0; s.grounded = true; }
+    }
+    if (s.sliding > 0) s.sliding -= dt;
+    if (s.invuln > 0) s.invuln -= dt;
+    if (s.shieldOn) { s.shieldT -= dt; if (s.shieldT <= 0) { s.shieldOn = false; shield.visible = false; } }
+    if (s.magnetT > 0) s.magnetT -= dt;
+
+    // spawn
+    while (s.dist >= s.nextRow - 0 && s.items.length < 120) { spawnRow(); }
+
+    // move items & check collisions
+    for (let i = s.items.length - 1; i >= 0; i--) {
+      const it = s.items[i], o = it.obj;
+      o.position.z += dz;
+      if (it.kind !== 'obstacle') {
+        o.rotation.y += dt * 3;
+        if (it.kind === 'collect') o.position.y = it.y0 + Math.sin(s.time * 4 + o.position.z) * 0.08;
+        if (s.magnetT > 0 && o.position.z > -14 && o.position.z < 3) {
+          tmpV.set(s.px, 1, 0).sub(o.position);
+          o.position.addScaledVector(tmpV, Math.min(1, dt * 9));
+        }
+      }
+      const adx = Math.abs(o.position.x - s.px), adz = Math.abs(o.position.z);
+      if (it.kind === 'obstacle') {
+        if (adx < 1.0 && adz < it.hd + 0.35 && collides(it)) { hit(); if (!s.running) break; }
+      } else if (adz < 0.9 && adx < 1.0 && Math.abs(o.position.y - (s.py + 1)) < 1.4) {
+        if (it.kind === 'collect') {
+          s.score += it.value; s.power = Math.min(POWER_MAX, s.power + it.power);
+        } else if (it.kind === 'magnet') s.magnetT = 8;
+        scene.remove(o); s.items.splice(i, 1); continue;
+      }
+      if (o.position.z > 12) { scene.remove(o); s.items.splice(i, 1); }
+    }
+
+    // scroll environment
+    for (const seg of segments) {
+      seg.position.z += dz;
+      if (seg.position.z > SEG_LEN * 1.5) seg.position.z -= SEG_LEN * SEG_COUNT;
+    }
+  }
+
+  // --- player animation ---
+  const run = s.running ? s.time * (8 + s.speed * 0.25) : 0;
+  const sl = s.sliding > 0;
+  player.position.x = s.px; player.position.y = s.py;
+  body.scale.y += ((sl ? 0.5 : 1) - body.scale.y) * Math.min(1, dt * 20);
+  const lean = (LANES[s.lane] - s.px) * -0.08;
+  body.rotation.z += (lean - body.rotation.z) * Math.min(1, dt * 10);
+  if (s.grounded && !sl) { legL.rotation.x = Math.sin(run) * 0.9; legR.rotation.x = -Math.sin(run) * 0.9; armL.rotation.x = -Math.sin(run) * 0.9; armR.rotation.x = Math.sin(run) * 0.9; }
+  else if (!s.grounded) { legL.rotation.x = 0.6; legR.rotation.x = -0.4; armL.rotation.x = armR.rotation.x = -2.4; }
+  else { legL.rotation.x = legR.rotation.x = 0.8; armL.rotation.x = armR.rotation.x = 0; }
+  body.position.y = s.grounded && !sl ? Math.abs(Math.sin(run)) * 0.08 : 0;
+  player.visible = !(s.invuln > 0 && Math.floor(s.time * 20) % 2 === 0);
+
+  // shield sparkles
+  if (shield.visible) {
+    const arr = sparkGeo.attributes.position.array;
+    sparkSeed.forEach((p, i) => {
+      const a = p.a + s.time * p.s, r = Math.sqrt(1 - p.b * p.b) * 1.5;
+      arr[i * 3] = Math.cos(a) * r; arr[i * 3 + 1] = p.b * 1.5 + Math.sin(s.time * 3 + i) * 0.1; arr[i * 3 + 2] = Math.sin(a) * r;
+    });
+    sparkGeo.attributes.position.needsUpdate = true;
+    shield.rotation.y += dt;
+  }
+
+  // lamps flicker
+  for (const l of flickerLights) l.intensity = l.userData.base * (0.8 + 0.2 * Math.sin(s.time * 13 + l.userData.ph) + 0.1 * Math.sin(s.time * 31 + l.userData.ph * 2));
+
+  // sun follows player so shadows stay crisp
+  sun.position.set(s.px - 12, 22, 10); sun.target.position.set(s.px, 0, -8);
+
+  // camera follow (x smoothed, fixed y/z offset, subtle shake at speed)
+  const speedF = (s.speed - BASE_SPEED) / (MAX_SPEED - BASE_SPEED);
+  const jitter = (s.running ? speedF * 0.03 : 0) + s.shake * 0.25;
+  s.shake = Math.max(0, s.shake - dt * 2);
+  camera.position.x += (s.px * 0.6 - camera.position.x) * Math.min(1, dt * 6);
+  camera.position.y += ((4.2 + s.py * 0.4) - camera.position.y) * Math.min(1, dt * 6);
+  camera.position.z = 8;
+  camera.position.x += (Math.random() - 0.5) * jitter; camera.position.y += (Math.random() - 0.5) * jitter;
+  camera.lookAt(camera.position.x * 0.6 + s.px * 0.4, 1.4, -8);
+  camera.fov = 60 + speedF * 8; camera.updateProjectionMatrix();
+
+  // HUD
+  $('score').textContent = Math.floor(s.score);
+  $('dist').textContent = Math.floor(s.dist);
+  $('powerFill').style.width = (s.power / POWER_MAX * 100) + '%';
+  $('powerFill').style.filter = s.power >= POWER_MAX ? 'brightness(1.4)' : '';
+  $('magnetFill').style.width = (s.magnetT / 8 * 100) + '%';
+  $('shieldTag').style.opacity = s.shieldOn ? 1 : (s.power >= POWER_MAX ? 0.6 : 0);
+  $('shieldTag').textContent = s.shieldOn ? 'SHIELD ON' : 'READY - press Shift';
+}
+
+renderer.setAnimationLoop(() => update(Math.min(clock.getDelta(), 0.05)));
+</script>
+</body>
+</html>

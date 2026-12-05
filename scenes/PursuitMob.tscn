@@ -1,0 +1,28 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://scripts/pursuit_mob.gd" id="1"]
+
+[node name="PursuitMob" type="Node3D"]
+script = ExtResource("1")
+
+[node name="LeaderPursuer" type="Node3D" parent="."]
+
+[node name="FlankPursuer_Left" type="Node3D" parent="."]
+
+[node name="FlankPursuer_Right" type="Node3D" parent="."]
+
+[node name="RearPursuer" type="Node3D" parent="."]
+
+[node name="Sapi" type="Node3D" parent="."]
+
+[node name="PursuitAudioPlayer" type="AudioStreamPlayer3D" parent="."]
+unit_size = 12.0
+max_distance = 80.0
+
+[node name="VoicePlayer" type="AudioStreamPlayer3D" parent="."]
+unit_size = 12.0
+max_distance = 80.0
+
+[node name="StingerPlayer" type="AudioStreamPlayer3D" parent="."]
+unit_size = 20.0
+max_distance = 80.0

@@ -1,0 +1,19 @@
+[remap]
+
+importer="mp3"
+type="AudioStreamMP3"
+uid="uid://bflq1wgeyhxg1"
+path="res://.godot/imported/Uncle Lim Hey.mp3-6c7cf3abc4bf87ab3c9030564a994f19.mp3str"
+
+[deps]
+
+source_file="res://Audio/Uncle Lim Hey.mp3"
+dest_files=["res://.godot/imported/Uncle Lim Hey.mp3-6c7cf3abc4bf87ab3c9030564a994f19.mp3str"]
+
+[params]
+
+loop=false
+loop_offset=0
+bpm=0
+beat_count=0
+bar_beats=4
